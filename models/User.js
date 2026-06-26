@@ -18,6 +18,7 @@ const userSchema = new mongoose.Schema({
     lastLoginAt:  { type: Date },
     role:     { type: String, enum: ['athlete', 'parent', 'coach', 'academy_owner', 'admin'], default: 'athlete' },
     isVerified: { type: Boolean, default: false },
+    phoneVerified: { type: Boolean, default: false },
     onboardingCompleted: { type: Boolean, default: false },
     // Onboarding profile fields
     age:            { type: Number, min: 1, max: 120 },
