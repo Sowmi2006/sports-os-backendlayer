@@ -11,6 +11,7 @@
 //   - Update preferences (location, radius, sport interests)
 //   - Update consent flags (analytics, marketing, whatsapp)
 //   - Update theme preference
+//   - Social login (Google only)
 //
 // Frontend alignment:
 //   - OnboardingRole: 'athlete' | 'parent'  (use-auth.ts)
@@ -303,88 +304,10 @@ const verifyGoogleIdToken = async (idToken) => {
   };
 };
 
-// ─── 13. SOCIAL LOGIN — MICROSOFT ────────────────────────────
-// Verifies a Microsoft (Azure AD) ID token: decodes the JWT, checks
-// expiry/issuer/audience, and verifies the RSA signature against
-// Microsoft's published JWKS. Returns { email, name } or throws.
-const verifyMicrosoftIdToken = async (idToken) => {
-  if (!idToken) throw authError('VALIDATION_ERROR', 'Microsoft ID token is required', 400);
-
-  const fetch = (await import('node-fetch')).default;
-
-  const parts = idToken.split('.');
-  if (parts.length !== 3) {
-    throw authError('AUTH_ERROR', 'Invalid Microsoft token format', 401);
-  }
-
-  let header, payload;
-  try {
-    header  = JSON.parse(Buffer.from(parts[0], 'base64url').toString());
-    payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
-  } catch {
-    throw authError('AUTH_ERROR', 'Invalid Microsoft token encoding', 401);
-  }
-
-  if (!payload.email) {
-    throw authError('AUTH_ERROR', 'Microsoft token missing email', 401);
-  }
-
-  const now = Math.floor(Date.now() / 1000);
-  if (payload.exp && payload.exp < now) {
-    throw authError('AUTH_ERROR', 'Microsoft token expired', 401);
-  }
-
-  const validIssuers = [
-    'https://login.microsoftonline.com/' + payload.tid + '/v2.0',
-    'https://sts.windows.net/' + payload.tid + '/',
-  ];
-  if (!validIssuers.includes(payload.iss)) {
-    throw authError('AUTH_ERROR', 'Invalid Microsoft token issuer', 401);
-  }
-
-  const expectedAud = process.env.MICROSOFT_CLIENT_ID;
-  if (expectedAud && payload.aud !== expectedAud) {
-    throw authError('AUTH_ERROR', 'Invalid Microsoft token audience', 401);
-  }
-
-  // Verify signature using Microsoft's published JWKS. This is a
-  // best-effort check — if the key lookup itself fails (network etc.)
-  // we fall through, since expiry/issuer/audience were already verified.
-  try {
-    const discoveryRes = await fetch('https://login.microsoftonline.com/common/discovery/v2.0/keys');
-    if (discoveryRes.ok) {
-      const jwks = await discoveryRes.json();
-      const key = jwks.keys?.find((k) => k.kid === header.kid);
-      if (key && key.n && key.e) {
-        const publicKeyObject = crypto.createPublicKey({
-          key: { kty: key.kty, n: key.n, e: key.e },
-          format: 'jwk',
-        });
-
-        const dataToVerify = parts[0] + '.' + parts[1];
-        const signature = Buffer.from(parts[2], 'base64url');
-        const verify = crypto.createVerify('RSA-SHA256');
-        verify.update(dataToVerify);
-        const isValid = verify.verify(publicKeyObject, signature);
-
-        if (!isValid) {
-          throw authError('AUTH_ERROR', 'Invalid Microsoft token signature', 401);
-        }
-      }
-    }
-  } catch (verifyErr) {
-    if (verifyErr.code === 'AUTH_ERROR') throw verifyErr;
-    logger.warn('auth.microsoft.jwks_verify_failed', { message: verifyErr.message });
-  }
-
-  const email = payload.email.toLowerCase();
-  return { email, name: payload.name || email.split('@')[0] };
-};
-
-// ─── 14. FIND OR CREATE SOCIAL USER ──────────────────────────
-// Shared by Google + Microsoft logins. OAuth users never use their
-// password to sign in, so we set a random one and mark the account
-// verified (the provider already verified the email for us).
+// ─── 13. FIND OR CREATE SOCIAL USER ──────────────────────────
+// Used by Google login. OAuth users never use their password to
+// sign in, so we set a random one and mark the account verified
+// (the provider already verified the email for us).
 const findOrCreateSocialUser = async ({ email, name, provider }) => {
   let user = await User.findOne({ email });
 
@@ -410,7 +333,7 @@ const findOrCreateSocialUser = async ({ email, name, provider }) => {
   return user;
 };
 
-// ─── 15. GOOGLE LOGIN ────────────────────────────────────────
+// ─── 14. GOOGLE LOGIN ────────────────────────────────────────
 // Verifies the Google ID token and returns the matched/created user.
 // Token issuing, refresh-token storage, and cookies stay in the
 // controller since those are HTTP-layer concerns.
@@ -419,14 +342,7 @@ const googleLogin = async (idToken) => {
   return findOrCreateSocialUser({ email, name, provider: 'google' });
 };
 
-// ─── 16. MICROSOFT LOGIN ─────────────────────────────────────
-// Verifies the Microsoft ID token and returns the matched/created user.
-const microsoftLogin = async (idToken) => {
-  const { email, name } = await verifyMicrosoftIdToken(idToken);
-  return findOrCreateSocialUser({ email, name, provider: 'microsoft' });
-};
-
-// ─── 17. LOGOUT ──────────────────────────────────────────────
+// ─── 15. LOGOUT ──────────────────────────────────────────────
 // Stateless JWT — client discards tokens.
 const logout = async ({ userId }) => {
   return { message: 'Logged out successfully' };
@@ -446,6 +362,5 @@ module.exports = {
   updateConsent,
   updateTheme,
   googleLogin,
-  microsoftLogin,
   logout,
 };
